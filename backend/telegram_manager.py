@@ -1,4 +1,5 @@
 import asyncio
+import html
 import os
 import sys
 from collections import deque
@@ -33,6 +34,20 @@ from supabase_client import (
 APP_ENV = os.getenv("APP_ENV", "dev")
 SESSIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sessions")
 os.makedirs(SESSIONS_DIR, exist_ok=True)
+
+
+def format_telegram_text(text: Optional[str], bold_text: bool = False) -> tuple[Optional[str], Any]:
+    """
+    Formats outgoing text for Telegram delivery.
+    When bold_text is True and text is non-empty, escapes HTML special characters
+    and wraps the text in <b>...</b> using parse_mode='html' so Telegram renders
+    the full message/caption bold while preserving URLs, @mentions, #hashtags,
+    emojis, and newlines.
+    When bold_text is False, returns the original text and Telethon's default parse_mode ().
+    """
+    if not bold_text or not text or not str(text).strip():
+        return text, ()
+    return f"<b>{html.escape(str(text), quote=False)}</b>", "html"
 
 
 def build_telegram_client(session_target) -> TelegramClient:
@@ -774,7 +789,8 @@ class MultiUserTelegramManager:
                         "filter_mode": settings.get("filter_mode", "all"),
                         "enable_translation": settings.get("enable_translation", False),
                         "target_language": settings.get("target_language", "English"),
-                        "source_language": settings.get("source_language", "Auto-Detect")
+                        "source_language": settings.get("source_language", "Auto-Detect"),
+                        "bold_text": settings.get("bold_text", False)
                     }]
 
                 from main import apply_text_transformation, resolve_telegram_entity
@@ -799,6 +815,8 @@ class MultiUserTelegramManager:
 
                     transformed_text, should_forward, reason = await apply_text_transformation(raw_text, pipe_settings)
 
+                    bold_text = bool(pipe_settings.get("bold_text", False))
+
                     log_item = {
                         "id": event.id,
                         "chat_id": event.chat_id,
@@ -806,6 +824,7 @@ class MultiUserTelegramManager:
                         "pipeline_name": pipeline_name,
                         "raw_message": raw_text,
                         "transformed_message": transformed_text,
+                        "bold_text": bold_text,
                         "date": event.date.strftime("%Y-%m-%d %H:%M:%S") if event.date else datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                         "sender_id": event.sender_id,
                         "status": "pending",
@@ -911,26 +930,56 @@ class MultiUserTelegramManager:
                                 else:
                                     caption_to_send = message_to_send if message_to_send else None
 
+                                formatted_message, msg_parse_mode = format_telegram_text(message_to_send, bold_text)
+                                formatted_caption, caption_parse_mode = format_telegram_text(caption_to_send, bold_text)
+
                                 sent_msg = None
                                 for send_attempt in range(3):
                                     try:
                                         if strip_media or not has_real_media:
                                             # Clean message send - handles text, URLs, and allows Telegram to render native previews without file upload errors
-                                            sent_msg = await client.send_message(entity=dest_entity, message=message_to_send, reply_to=dest_reply_to_id)
+                                            sent_msg = await client.send_message(
+                                                entity=dest_entity,
+                                                message=formatted_message,
+                                                reply_to=dest_reply_to_id,
+                                                parse_mode=msg_parse_mode
+                                            )
                                         elif override_image and custom_image_url:
-                                            sent_msg = await client.send_file(entity=dest_entity, file=custom_image_url, caption=message_to_send, reply_to=dest_reply_to_id)
+                                            sent_msg = await client.send_file(
+                                                entity=dest_entity,
+                                                file=custom_image_url,
+                                                caption=formatted_message,
+                                                reply_to=dest_reply_to_id,
+                                                parse_mode=msg_parse_mode
+                                            )
                                         elif has_real_media:
                                             try:
-                                                sent_msg = await client.send_file(entity=dest_entity, file=event.media, caption=caption_to_send, reply_to=dest_reply_to_id)
+                                                sent_msg = await client.send_file(
+                                                    entity=dest_entity,
+                                                    file=event.media,
+                                                    caption=formatted_caption,
+                                                    reply_to=dest_reply_to_id,
+                                                    parse_mode=caption_parse_mode
+                                                )
                                             except Exception as media_err:
                                                 print(f"⚠️ Notice send_file with caption failed ({media_err}), retrying send_file without caption...")
                                                 try:
                                                     sent_msg = await client.send_file(entity=dest_entity, file=event.media, reply_to=dest_reply_to_id)
                                                 except Exception as media_err2:
                                                     print(f"⚠️ Fallback to text send_message due to media error ({media_err2})...")
-                                                    sent_msg = await client.send_message(entity=dest_entity, message=message_to_send, reply_to=dest_reply_to_id)
+                                                    sent_msg = await client.send_message(
+                                                        entity=dest_entity,
+                                                        message=formatted_message,
+                                                        reply_to=dest_reply_to_id,
+                                                        parse_mode=msg_parse_mode
+                                                    )
                                         else:
-                                            sent_msg = await client.send_message(entity=dest_entity, message=message_to_send, reply_to=dest_reply_to_id)
+                                            sent_msg = await client.send_message(
+                                                entity=dest_entity,
+                                                message=formatted_message,
+                                                reply_to=dest_reply_to_id,
+                                                parse_mode=msg_parse_mode
+                                            )
                                         break
                                     except FloodWaitError as fwe:
                                         wait_secs = fwe.seconds + 1
@@ -975,6 +1024,7 @@ class MultiUserTelegramManager:
                             "message_id": event.id,
                             "message": transformed_text,
                             "raw_message": raw_text,
+                            "bold_text": bold_text,
                             "date": str(event.date),
                             "sender_id": event.sender_id,
                             "is_reply": is_reply,

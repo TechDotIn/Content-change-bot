@@ -115,7 +115,8 @@ const createInitialPipeline = (settings = {}) => ({
   filter_mode: settings.filter_mode || "all",
   enable_translation: settings.enable_translation ?? false,
   target_language: settings.target_language || "English",
-  source_language: settings.source_language || "Auto-Detect"
+  source_language: settings.source_language || "Auto-Detect",
+  bold_text: settings.bold_text ?? false
 });
 
 export default function StudioTab({
@@ -332,6 +333,7 @@ export default function StudioTab({
       strip_media_images: legacyPrimary.strip_media_images,
       keyword_filter: legacyPrimary.keyword_filter,
       filter_mode: legacyPrimary.filter_mode,
+      bold_text: Boolean(legacyPrimary.bold_text),
       enabled: true
     });
   };
@@ -423,7 +425,8 @@ export default function StudioTab({
         filter_mode: activePipe.filter_mode || "all",
         enable_translation: Boolean(activePipe.enable_translation),
         target_language: activePipe.target_language || "Gujarati",
-        source_language: activePipe.source_language || "Auto-Detect"
+        source_language: activePipe.source_language || "Auto-Detect",
+        bold_text: Boolean(activePipe.bold_text)
       };
 
       const res = await authFetch("/api/test-transform", {
@@ -466,6 +469,7 @@ export default function StudioTab({
     activePipe.remove_all_links,
     activePipe.keyword_filter,
     activePipe.filter_mode,
+    activePipe.bold_text,
     activePipe.replacement_rules
   ]);
 
@@ -1053,6 +1057,24 @@ export default function StudioTab({
               </div>
             </div>
 
+            {/* Text Formatting (Bold Option) */}
+            <div className="modifier-section" style={{ background: "rgba(0, 0, 0, 0.3)", border: "1px solid var(--border-color)", borderRadius: "10px", padding: "12px" }}>
+              <h4 style={{ fontSize: "12px", fontWeight: "600", color: "#ffffff", marginBottom: "8px", display: "flex", alignItems: "center", gap: "8px" }}>
+                <i className="fa-solid fa-bold text-blue"></i> Text Formatting
+              </h4>
+              <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={activePipe.bold_text ?? false}
+                  onChange={(e) => updateActivePipe({ bold_text: e.target.checked })}
+                />
+                Convert forwarded text to bold
+              </label>
+              <p style={{ fontSize: "10px", color: "var(--text-muted)", marginTop: "6px", marginBottom: 0 }}>
+                Applies native Telegram bold formatting to messages and captions while preserving links, @mentions, #hashtags, and emojis
+              </p>
+            </div>
+
             {/* AI Language Converter (Gated to plan_1499) */}
             <div className="modifier-section" style={{
               background: isAIPlan ? "rgba(0, 0, 0, 0.3)" : "rgba(16, 185, 129, 0.04)",
@@ -1383,14 +1405,19 @@ export default function StudioTab({
                       style={{ background: "rgba(13, 18, 31, 0.8)", border: "1px solid var(--border-color)", borderLeft: "3px solid var(--accent-green)", borderRadius: "10px", padding: "10px", marginBottom: "8px" }}
                     >
                       <div className="msg-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
-                        <strong style={{ color: "var(--accent-green)", fontSize: "11px" }}>
-                          <i className="fa-solid fa-circle-check"></i> Destination Feed
+                        <strong style={{ color: "var(--accent-green)", fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                          <span><i className="fa-solid fa-circle-check"></i> Destination Feed</span>
+                          {m.is_bold && (
+                            <span className="badge" style={{ background: "rgba(56, 189, 248, 0.18)", color: "#38bdf8", fontSize: "9px", padding: "1px 5px" }}>
+                              <i className="fa-solid fa-bold"></i> Bold
+                            </span>
+                          )}
                         </strong>
                         <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>{formatLocalDate(m.date)}</span>
                       </div>
                       <ReplyBlock isReply={m.is_reply} replyText={m.reply_text} replySender={m.reply_sender} />
                       <MediaBadge hasMedia={m.has_media} mediaType={m.media_type} />
-                      <div className="msg-body" style={{ fontSize: "12px", fontWeight: "600", color: "#ffffff", margin: "4px 0", lineHeight: "1.3", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                      <div className="msg-body" style={{ fontSize: "12px", fontWeight: m.is_bold ? "800" : "600", color: "#ffffff", margin: "4px 0", lineHeight: "1.3", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                         {cleanDisplayMessage(m.transformed_message || m.raw_message) || (!m.has_media ? <span style={{ color: "var(--text-muted)", fontStyle: "italic" }}>No text</span> : null)}
                       </div>
                     </div>
@@ -1401,19 +1428,26 @@ export default function StudioTab({
 
             {/* Interactive Live Rule & Translation Tester */}
             <div style={{ marginTop: "12px", padding: "12px", background: "rgba(15, 23, 42, 0.7)", border: "1px solid var(--border-color)", borderRadius: "10px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px", gap: "6px", flexWrap: "wrap" }}>
                 <span style={{ fontSize: "11px", fontWeight: "700", color: "var(--accent-purple)", textTransform: "uppercase", display: "flex", alignItems: "center", gap: "6px" }}>
                   <i className="fa-solid fa-flask"></i> Interactive Rule & Translation Tester
                 </span>
-                {activePipe.enable_translation && isAIPlan ? (
-                  <span className="badge" style={{ background: "rgba(16, 185, 129, 0.2)", color: "var(--accent-green)", fontSize: "10px", padding: "2px 8px" }}>
-                    <i className="fa-solid fa-language"></i> {activePipe.target_language || "Gujarati"} Translation
-                  </span>
-                ) : activePipe.enable_translation && !isAIPlan ? (
-                  <span className="badge" style={{ background: "rgba(239, 68, 68, 0.2)", color: "#ef4444", fontSize: "10px", padding: "2px 8px" }}>
-                    <i className="fa-solid fa-lock"></i> Requires AI Plan (₹1499)
-                  </span>
-                ) : null}
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  {activePipe.bold_text && (
+                    <span className="badge" style={{ background: "rgba(56, 189, 248, 0.2)", color: "#38bdf8", fontSize: "10px", padding: "2px 8px" }}>
+                      <i className="fa-solid fa-bold"></i> Bold
+                    </span>
+                  )}
+                  {activePipe.enable_translation && isAIPlan ? (
+                    <span className="badge" style={{ background: "rgba(16, 185, 129, 0.2)", color: "var(--accent-green)", fontSize: "10px", padding: "2px 8px" }}>
+                      <i className="fa-solid fa-language"></i> {activePipe.target_language || "Gujarati"} Translation
+                    </span>
+                  ) : activePipe.enable_translation && !isAIPlan ? (
+                    <span className="badge" style={{ background: "rgba(239, 68, 68, 0.2)", color: "#ef4444", fontSize: "10px", padding: "2px 8px" }}>
+                      <i className="fa-solid fa-lock"></i> Requires AI Plan (₹1499)
+                    </span>
+                  ) : null}
+                </div>
               </div>
               <textarea
                 className="form-control"
@@ -1456,9 +1490,13 @@ export default function StudioTab({
                 whiteSpace: "pre-wrap",
                 wordBreak: "break-word",
                 color: testOutput ? "#38bdf8" : "var(--text-muted)",
-                fontWeight: "500"
+                fontWeight: activePipe.bold_text ? "700" : "500"
               }}>
-                {testOutput || <span style={{ color: "var(--text-muted)", fontStyle: "italic" }}>Transformed output appears here...</span>}
+                {testOutput ? (
+                  activePipe.bold_text ? <strong>{testOutput}</strong> : testOutput
+                ) : (
+                  <span style={{ color: "var(--text-muted)", fontStyle: "italic", fontWeight: "500" }}>Transformed output appears here...</span>
+                )}
               </div>
             </div>
           </div>
