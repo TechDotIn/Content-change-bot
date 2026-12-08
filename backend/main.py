@@ -771,51 +771,59 @@ from telethon.tl.types import PeerUser, PeerChat, PeerChannel
 RESOLVED_ENTITIES_CACHE: Dict[str, Any] = {}
 
 
-async def resolve_telegram_entity(client, channel_id: str):
+async def resolve_telegram_entity(client, channel_id: str, force_refresh: bool = False):
     if not client or not channel_id:
         return None
 
     ch_str = str(channel_id).strip()
     client_key = getattr(client, "_user_id_ref", None) or id(client)
     cache_key = f"{client_key}_{ch_str}"
-    if cache_key in RESOLVED_ENTITIES_CACHE:
+    if not force_refresh and cache_key in RESOLVED_ENTITIES_CACHE:
         return RESOLVED_ENTITIES_CACHE[cache_key]
+    if force_refresh:
+        RESOLVED_ENTITIES_CACHE.pop(cache_key, None)
 
     clean_id = ch_str.replace("-100", "").replace("-", "").strip()
 
-    # 1. Try direct get_entity with candidate ID, Peer objects, & username representations
-    candidates = []
-    if ch_str.startswith("-100"):
-        candidates.append(int(ch_str))
-        if clean_id.isdigit():
-            candidates.append(PeerChannel(int(clean_id)))
-    elif ch_str.startswith("-"):
-        candidates.append(int(ch_str))
-        if clean_id.isdigit():
-            candidates.append(PeerChat(int(clean_id)))
-            candidates.append(PeerChannel(int(clean_id)))
+    # 1. Try direct get_entity with candidate ID, Peer objects, & username representations (skip on force_refresh)
+    if not force_refresh:
+        candidates = []
+        if ch_str.startswith("-100"):
+            candidates.append(int(ch_str))
+            if clean_id.isdigit():
+                candidates.append(PeerChannel(int(clean_id)))
+        elif ch_str.startswith("-"):
+            candidates.append(int(ch_str))
+            if clean_id.isdigit():
+                candidates.append(PeerChat(int(clean_id)))
+                candidates.append(PeerChannel(int(clean_id)))
+                candidates.append(int(f"-100{clean_id}"))
+        elif clean_id.isdigit():
+            num_id = int(clean_id)
+            candidates.append(PeerUser(num_id))
+            candidates.append(PeerChat(num_id))
+            candidates.append(PeerChannel(num_id))
             candidates.append(int(f"-100{clean_id}"))
-    elif clean_id.isdigit():
-        num_id = int(clean_id)
-        candidates.append(PeerUser(num_id))
-        candidates.append(PeerChat(num_id))
-        candidates.append(PeerChannel(num_id))
-        candidates.append(int(f"-100{clean_id}"))
-        candidates.append(-num_id)
-        candidates.append(num_id)
-    else:
-        if not ch_str.startswith("@") and " " not in ch_str:
-            candidates.append(f"@{ch_str}")
-        candidates.append(ch_str)
+            candidates.append(-num_id)
+            candidates.append(num_id)
+        else:
+            if not ch_str.startswith("@") and " " not in ch_str:
+                candidates.append(f"@{ch_str}")
+            candidates.append(ch_str)
 
-    for cand in candidates:
-        try:
-            entity = await client.get_entity(cand)
-            if entity:
-                RESOLVED_ENTITIES_CACHE[cache_key] = entity
-                return entity
-        except Exception:
-            pass
+        for cand in candidates:
+            try:
+                entity = await client.get_entity(cand)
+                if entity:
+                    # Skip partial 'min' entities or channels with missing access_hash; dialogs lookup has full hash
+                    if getattr(entity, "min", False):
+                        continue
+                    if hasattr(entity, "access_hash") and not getattr(entity, "access_hash", None):
+                        continue
+                    RESOLVED_ENTITIES_CACHE[cache_key] = entity
+                    return entity
+            except Exception:
+                pass
 
     # 2. Fallback: Search in user dialogs (by clean numeric ID, title, or username)
     try:
@@ -888,9 +896,15 @@ async def get_messages(
     if client and is_authed and target_channel and target_channel != "all":
         try:
             entity = await resolve_telegram_entity(client, target_channel)
+            try:
+                history = await client.get_messages(entity, limit=30)
+            except Exception as hist_err:
+                if "ChannelInvalidError" in type(hist_err).__name__ or "Invalid channel object" in str(hist_err):
+                    entity = await resolve_telegram_entity(client, target_channel, force_refresh=True)
+                    history = await client.get_messages(entity, limit=30)
+                else:
+                    raise hist_err
             channel_title = getattr(entity, "title", None) or getattr(entity, "first_name", None) or f"Channel ({target_channel})"
-
-            history = await client.get_messages(entity, limit=30)
             batch_map = {m.id: m for m in history}
             fetched_msgs = []
 
