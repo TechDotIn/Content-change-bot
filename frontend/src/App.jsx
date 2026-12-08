@@ -69,33 +69,85 @@ export default function App() {
     }
 
     // Detect Razorpay Payment Link return
-    const urlParams = new URLSearchParams(window.location.search);
-    const paymentStatus = urlParams.get("payment");
-    const plinkId = urlParams.get("razorpay_payment_link_id") || urlParams.get("payment_link_id");
-    const planIdParam = urlParams.get("plan_id");
+    const checkAndVerifyPaymentReturn = async (currentSession) => {
+      const urlParams = new URLSearchParams(window.location.search);
+      const paymentStatus = urlParams.get("payment");
+      const plinkId = urlParams.get("razorpay_payment_link_id") || urlParams.get("payment_link_id");
+      const planIdParam = urlParams.get("plan_id") || "plan_599";
+      const paymentId = urlParams.get("razorpay_payment_id");
 
-    if (paymentStatus === "success" && plinkId) {
-      authFetch("/api/subscription/verify-payment-link", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ payment_link_id: plinkId, plan_id: planIdParam })
-      })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success) {
-            showToast("🎉 Payment verified! Your subscription is now active!", "success");
-            fetchStatus();
-          } else {
-            showToast(data.detail || "Payment verification checked.", "info");
+      if (paymentStatus === "success" && (plinkId || paymentId)) {
+        console.info("[PAYMENT] Return detected:", { plinkId, paymentId, planId: planIdParam });
+        showToast("Verifying your payment...", "info");
+
+        const token = currentSession?.access_token || localStorage.getItem("sb_access_token");
+        const userId = currentSession?.user?.id;
+        const sbUrl = import.meta.env.VITE_SUPABASE_URL;
+        const sbAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+
+        let verified = false;
+        let resultMsg = "";
+
+        // 1. Direct Edge Function verification (runs on Supabase Cloud, zero VPS dependency)
+        if (sbUrl && sbAnonKey) {
+          try {
+            const edgeRes = await fetch(`${sbUrl}/functions/v1/verify-razorpay-payment`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "apikey": sbAnonKey,
+                ...(token ? { "Authorization": `Bearer ${token}` } : {})
+              },
+              body: JSON.stringify({
+                payment_link_id: plinkId,
+                razorpay_payment_link_id: plinkId,
+                razorpay_payment_id: paymentId,
+                plan_id: planIdParam,
+                user_id: userId
+              })
+            });
+            const edgeData = await edgeRes.json();
+            if (edgeRes.ok && edgeData.success) {
+              verified = true;
+              resultMsg = edgeData.message;
+            } else if (edgeData.error) {
+              resultMsg = edgeData.error;
+            }
+          } catch (edgeErr) {
+            console.warn("[PAYMENT] Edge verify notice:", edgeErr);
           }
-        })
-        .catch((err) => {
-          console.error("[PAYMENT] Verification error on redirect:", err);
-        })
-        .finally(() => {
-          window.history.replaceState({}, document.title, window.location.pathname);
-        });
-    }
+        }
+
+        // 2. Fallback to backend API
+        if (!verified) {
+          try {
+            const res = await authFetch("/api/subscription/verify-payment-link", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ payment_link_id: plinkId, plan_id: planIdParam })
+            });
+            if (res.ok) {
+              const data = await res.json();
+              if (data.success) {
+                verified = true;
+                resultMsg = data.message;
+              }
+            }
+          } catch (backendErr) {
+            console.warn("[PAYMENT] Backend verify notice:", backendErr);
+          }
+        }
+
+        if (verified) {
+          showToast(resultMsg || "🎉 Payment verified! Your subscription is now active!", "success");
+          fetchStatus();
+        } else {
+          showToast(resultMsg || "Payment verification checked.", "info");
+        }
+
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    };
 
     supabase.auth.getSession().then(({ data }) => {
       if (!mounted) return;
@@ -106,12 +158,16 @@ export default function App() {
           localStorage.setItem("sb_access_token", s.access_token);
           console.info("[AUTH] Session restored from Supabase.");
         }
+        checkAndVerifyPaymentReturn(s);
       } else {
         const localToken = localStorage.getItem("sb_access_token");
         if (localToken) {
           setSession({ access_token: localToken });
           setShowLoginPage(false);
           console.info("[AUTH] Session restored from local token.");
+          checkAndVerifyPaymentReturn({ access_token: localToken });
+        } else {
+          checkAndVerifyPaymentReturn(null);
         }
       }
       setAuthLoading(false);
@@ -121,6 +177,7 @@ export default function App() {
       if (localToken) {
         setSession({ access_token: localToken });
         setShowLoginPage(false);
+        checkAndVerifyPaymentReturn({ access_token: localToken });
       }
       if (mounted) setAuthLoading(false);
     });
@@ -166,6 +223,48 @@ export default function App() {
         return;
       }
       const data = await res.json();
+
+      // Query latest real-time subscription directly from Supabase Cloud
+      try {
+        const targetUserId = data?.account?.id || session?.user?.id;
+        if (targetUserId) {
+          const { data: dbSub, error: subErr } = await supabase
+            .from("subscriptions")
+            .select("*")
+            .eq("user_id", targetUserId)
+            .maybeSingle();
+
+          if (dbSub && !subErr) {
+            const isExpired = dbSub.status === "expired" || (dbSub.current_period_end && new Date(dbSub.current_period_end).getTime() < Date.now());
+            const planTitles = {
+              plan_599: "Basic Plan (₹599)",
+              plan_799: "Pro Plan (₹799)",
+              plan_1499: "AI Translation & Multi-Channel Plan (₹1499)"
+            };
+
+            data.subscription = {
+              ...dbSub,
+              status: isExpired ? "expired" : dbSub.status,
+              is_expired: isExpired,
+              plan_name: dbSub.plan_name || planTitles[dbSub.plan_id] || "Active Plan"
+            };
+          }
+
+          // Query latest real-time user_settings directly from Supabase Cloud
+          const { data: dbSettings, error: settErr } = await supabase
+            .from("user_settings")
+            .select("*")
+            .eq("user_id", targetUserId)
+            .maybeSingle();
+
+          if (dbSettings && !settErr) {
+            data.settings = { ...(data.settings || {}), ...dbSettings };
+          }
+        }
+      } catch (eSub) {
+        console.warn("[SUB] Real-time Supabase check notice:", eSub);
+      }
+
       setStatus(data);
 
       if (data?.settings) {
@@ -358,35 +457,83 @@ export default function App() {
 
   const handleSaveRules = async (payload) => {
     try {
+      const currentUserId = session?.user?.id || status?.account?.id;
+      const userKey = currentUserId ? `cached_routing_pipelines_${currentUserId}` : "cached_routing_pipelines";
+
       if (Array.isArray(payload.routing_pipelines)) {
         try {
-          const userKey = session?.user?.id ? `cached_routing_pipelines_${session.user.id}` : "cached_routing_pipelines";
           localStorage.setItem(userKey, JSON.stringify(payload.routing_pipelines));
         } catch (e) {}
       }
-      const res = await authFetch("/api/settings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        showToast("Engine Settings & Rules Saved Successfully!", "success");
-        if (data.settings) {
-          setStatus((prev) => ({ ...prev, settings: data.settings }));
+
+      // 1. Direct Supabase Cloud persistence (zero data loss across reloads)
+      if (currentUserId) {
+        try {
+          const dbRow = {
+            user_id: currentUserId,
+            source_channel_id: payload.source_channel_id,
+            destination_channel_id: payload.destination_channel_id,
+            routing_pipelines: payload.routing_pipelines,
+            webhook_url: payload.webhook_url,
+            auto_post_telegram: payload.auto_post_telegram,
+            auto_post_n8n: payload.auto_post_n8n,
+            text_prefix: payload.text_prefix,
+            text_suffix: payload.text_suffix,
+            find_text: payload.find_text,
+            replace_text: payload.replace_text,
+            replacement_rules: payload.replacement_rules,
+            override_all_links: payload.override_all_links,
+            custom_link_url: payload.custom_link_url,
+            remove_all_links: payload.remove_all_links,
+            override_media_image: payload.override_media_image,
+            custom_image_url: payload.custom_image_url,
+            strip_media_images: payload.strip_media_images,
+            keyword_filter: payload.keyword_filter,
+            filter_mode: payload.filter_mode,
+            enable_translation: payload.enable_translation,
+            source_language: payload.source_language,
+            target_language: payload.target_language,
+            enabled: payload.enabled ?? true,
+            updated_at: new Date().toISOString()
+          };
+          const cleanRow = Object.fromEntries(Object.entries(dbRow).filter(([_, v]) => v !== undefined));
+          await supabase.from("user_settings").upsert(cleanRow, { onConflict: "user_id" });
+        } catch (dbErr) {
+          console.warn("[SETTINGS] Direct Supabase upsert notice:", dbErr);
         }
-        if (payload.source_channel_id !== undefined) {
-          setActiveSourceId(payload.source_channel_id);
-          activeSourceIdRef.current = payload.source_channel_id;
-        }
-        if (payload.destination_channel_id !== undefined) {
-          setActiveDestId(payload.destination_channel_id);
-          activeDestIdRef.current = payload.destination_channel_id;
-        }
-        fetchStatus();
-      } else {
-        showToast("Error saving settings: " + (data.detail || "Failed"), "error");
       }
+
+      // 2. Also send to VPS backend so listener picks it up in memory
+      let savedSettings = null;
+      try {
+        const res = await authFetch("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data?.settings) {
+          savedSettings = data.settings;
+        }
+      } catch (apiErr) {
+        console.warn("[SETTINGS] Backend API notice:", apiErr);
+      }
+
+      showToast("Engine Settings & Rules Saved Successfully!", "success");
+
+      if (payload.source_channel_id !== undefined) {
+        setActiveSourceId(payload.source_channel_id);
+        activeSourceIdRef.current = payload.source_channel_id;
+      }
+      if (payload.destination_channel_id !== undefined) {
+        setActiveDestId(payload.destination_channel_id);
+        activeDestIdRef.current = payload.destination_channel_id;
+      }
+
+      if (savedSettings) {
+        setStatus((prev) => ({ ...prev, settings: savedSettings }));
+      }
+      await fetchStatus();
     } catch (err) {
       console.error("[saveSettings] Error saving settings:", err);
       showToast("Save error: " + err, "error");

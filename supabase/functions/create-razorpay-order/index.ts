@@ -4,12 +4,13 @@ const corsHeaders = {
 };
 
 interface CreateOrderRequest {
-  plan_id: "plan_599" | "plan_799";
+  plan_id: "plan_599" | "plan_799" | "plan_1499";
 }
 
 const PLAN_PRICES: Record<string, { amount: number; name: string }> = {
   plan_599: { amount: 59900, name: "Basic Plan (₹599)" },
   plan_799: { amount: 79900, name: "Pro Plan (₹799)" },
+  plan_1499: { amount: 149900, name: "AI Translation & Multi-Channel Plan (₹1499)" },
 };
 
 Deno.serve(async (req: Request) => {
@@ -33,12 +34,23 @@ Deno.serve(async (req: Request) => {
 
     if (!plan_id || !PLAN_PRICES[plan_id]) {
       return new Response(
-        JSON.stringify({ error: "Invalid plan_id specified. Choose 'plan_599' or 'plan_799'." }),
+        JSON.stringify({ error: "Invalid plan_id specified. Choose 'plan_599', 'plan_799', or 'plan_1499'." }),
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 
     const planInfo = PLAN_PRICES[plan_id];
+
+    let callbackUrl = "https://telegram.adshatke.site/?payment=success&plan_id=" + plan_id;
+    try {
+      const rawOrigin = req.headers.get("origin") || req.headers.get("referer") || Deno.env.get("APP_URL");
+      if (rawOrigin) {
+        const appBaseUrl = new URL(rawOrigin).origin;
+        callbackUrl = `${appBaseUrl}/?payment=success&plan_id=${plan_id}`;
+      }
+    } catch {
+      // ignore URL parsing error
+    }
 
     // Call Razorpay API to create hosted payment link (works with live UPI QR on any domain)
     const authHeader = "Basic " + btoa(`${keyId}:${keySecret}`);
@@ -59,7 +71,7 @@ Deno.serve(async (req: Request) => {
           plan_id: plan_id,
           plan_name: planInfo.name,
         },
-        callback_url: `https://telegram.adshatke.site/?payment=success&plan_id=${plan_id}`,
+        callback_url: callbackUrl,
         callback_method: "get"
       }),
     });

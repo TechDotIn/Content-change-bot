@@ -17,18 +17,43 @@ export default function PricingTab({ status, onRefresh, showToast, setActiveTab 
     console.info(`[PAYMENT] Requested plan: ${planId}`);
 
     try {
-      // 1. Create fresh order from backend
-      const orderRes = await authFetch("/api/subscription/create-order", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plan_id: planId })
-      });
-      const orderData = await orderRes.json();
-      console.info("[PAYMENT] Order create response:", orderData);
+      // 1. Primary: Use Cloud Edge Function (supports all plans 599, 799, 1499 & rzp.io links)
+      let orderData = null;
+      const sbUrl = import.meta.env.VITE_SUPABASE_URL;
+      const sbAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
-      if (!orderRes.ok || !orderData.success || !orderData.order_id) {
+      try {
+        const edgeRes = await fetch(`${sbUrl}/functions/v1/create-razorpay-order`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "apikey": sbAnonKey,
+            "Authorization": `Bearer ${sbAnonKey}`
+          },
+          body: JSON.stringify({ plan_id: planId })
+        });
+        if (edgeRes.ok) {
+          orderData = await edgeRes.json();
+          console.info("[PAYMENT] Edge function order created:", orderData);
+        }
+      } catch (edgeErr) {
+        console.warn("[PAYMENT] Edge function notice, trying backend fallback:", edgeErr);
+      }
+
+      // Secondary fallback: Backend API route
+      if (!orderData || !orderData.success) {
+        const orderRes = await authFetch("/api/subscription/create-order", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ plan_id: planId })
+        });
+        orderData = await orderRes.json();
+        console.info("[PAYMENT] Backend order create response:", orderData);
+      }
+
+      if (!orderData || !orderData.success || !orderData.order_id) {
         console.error("[PAYMENT] Error response:", orderData);
-        notify("Payment Order Error: " + (orderData.detail || "Could not initialize payment order."), "error");
+        notify("Payment Order Error: " + (orderData?.detail || orderData?.error || "Could not initialize payment order."), "error");
         setLoadingPlan(null);
         return;
       }
@@ -63,24 +88,58 @@ export default function PricingTab({ status, onRefresh, showToast, setActiveTab 
         handler: async function (response) {
           console.info("[PAYMENT] Razorpay checkout callback response:", response);
           try {
-            const verifyRes = await authFetch("/api/subscription/verify-payment", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                razorpay_order_id: response.razorpay_order_id,
-                razorpay_payment_id: response.razorpay_payment_id,
-                razorpay_signature: response.razorpay_signature,
-                plan_id: planId
-              })
-            });
-            const verifyData = await verifyRes.json();
-            if (verifyData.success) {
+            let verified = false;
+            let verifyData = null;
+
+            // Try Edge function first
+            if (sbUrl && sbAnonKey) {
+              try {
+                const token = localStorage.getItem("sb_access_token");
+                const edgeRes = await fetch(`${sbUrl}/functions/v1/verify-razorpay-payment`, {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "apikey": sbAnonKey,
+                    ...(token ? { "Authorization": `Bearer ${token}` } : {})
+                  },
+                  body: JSON.stringify({
+                    razorpay_order_id: response.razorpay_order_id,
+                    razorpay_payment_id: response.razorpay_payment_id,
+                    razorpay_signature: response.razorpay_signature,
+                    plan_id: planId
+                  })
+                });
+                if (edgeRes.ok) {
+                  verifyData = await edgeRes.json();
+                  if (verifyData.success) verified = true;
+                }
+              } catch (eEdge) {
+                console.warn("[PAYMENT] Edge verify notice:", eEdge);
+              }
+            }
+
+            if (!verified) {
+              const verifyRes = await authFetch("/api/subscription/verify-payment", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  razorpay_order_id: response.razorpay_order_id,
+                  razorpay_payment_id: response.razorpay_payment_id,
+                  razorpay_signature: response.razorpay_signature,
+                  plan_id: planId
+                })
+              });
+              verifyData = await verifyRes.json();
+              if (verifyData.success) verified = true;
+            }
+
+            if (verified) {
               console.info("[PAYMENT] Signature verification succeeded. Subscription activated:", verifyData);
               notify("🎉 Payment Verified! Plan activated successfully!", "success");
               onRefresh();
             } else {
               console.error("[PAYMENT] Verification failed:", verifyData);
-              notify("Payment Verification Error: " + verifyData.detail, "error");
+              notify("Payment Verification Error: " + (verifyData?.error || verifyData?.detail || "Verification failed"), "error");
             }
           } catch (e) {
             console.error("[PAYMENT] Verification network error:", e);
