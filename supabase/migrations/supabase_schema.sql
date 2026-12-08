@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS public.user_settings (
     enable_translation BOOLEAN DEFAULT false,
     target_language TEXT DEFAULT 'English',
     source_language TEXT DEFAULT 'Auto-Detect',
+    bold_text BOOLEAN DEFAULT false,
     routing_pipelines JSONB DEFAULT '[]'::jsonb,
     enabled BOOLEAN DEFAULT true,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL,
@@ -58,6 +59,7 @@ ALTER TABLE public.user_settings ADD COLUMN IF NOT EXISTS strip_media_images BOO
 ALTER TABLE public.user_settings ADD COLUMN IF NOT EXISTS enable_translation BOOLEAN DEFAULT false;
 ALTER TABLE public.user_settings ADD COLUMN IF NOT EXISTS target_language TEXT DEFAULT 'English';
 ALTER TABLE public.user_settings ADD COLUMN IF NOT EXISTS source_language TEXT DEFAULT 'Auto-Detect';
+ALTER TABLE public.user_settings ADD COLUMN IF NOT EXISTS bold_text BOOLEAN DEFAULT false;
 
 
 -- 3. Create Sync Logs Table (Per-user sync activity history)

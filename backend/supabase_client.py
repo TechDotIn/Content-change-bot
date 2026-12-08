@@ -264,9 +264,15 @@ def get_user_settings_from_db(user_id: str) -> dict:
             # Create default settings row for user
             new_row = DEFAULT_SETTINGS.copy()
             new_row["user_id"] = user_id
-            inserted = supabase.table("user_settings").insert(new_row).execute()
+            try:
+                inserted = supabase.table("user_settings").insert(new_row).execute()
+            except Exception as ins_err:
+                print(f"⚠️ Notice Supabase insert with full schema: {ins_err}. Retrying standard columns...")
+                safe_new_row = {k: v for k, v in new_row.items() if k not in ("routing_pipelines", "bold_text")}
+                inserted = supabase.table("user_settings").insert(safe_new_row).execute()
             if inserted.data:
-                res_data = inserted.data[0]
+                res_data = DEFAULT_SETTINGS.copy()
+                res_data.update(inserted.data[0])
                 cached_pipes = _load_local_user_pipelines(user_id)
                 if cached_pipes:
                     res_data["routing_pipelines"] = cached_pipes
@@ -308,7 +314,7 @@ def save_user_settings_to_db(user_id: str, settings_update: dict) -> dict:
             "find_text", "replace_text", "replacement_rules", "override_all_links",
             "custom_link_url", "remove_all_links", "override_media_image", "custom_image_url",
             "strip_media_images", "keyword_filter", "filter_mode", "enable_translation",
-            "target_language", "source_language", "routing_pipelines",
+            "target_language", "source_language", "bold_text", "routing_pipelines",
             "enabled", "created_at", "updated_at"
         }
         clean_row = {k: v for k, v in existing.items() if k in valid_cols}
@@ -319,16 +325,29 @@ def save_user_settings_to_db(user_id: str, settings_update: dict) -> dict:
                 saved_row = res.data[0]
                 if "routing_pipelines" in settings_update:
                     saved_row["routing_pipelines"] = settings_update["routing_pipelines"]
+                if "bold_text" in settings_update:
+                    saved_row["bold_text"] = bool(settings_update["bold_text"])
                 print(f"✅ [DB SAVE SUCCESS] user_settings saved for {user_id[:8]}: source={saved_row.get('source_channel_id')}, dest={saved_row.get('destination_channel_id')}")
                 return saved_row
         except Exception as col_err:
-            # If Supabase table does not yet have routing_pipelines column, save without it
-            print(f"⚠️ Notice Supabase upsert with full schema: {col_err}. Retrying standard columns...")
-            clean_row_safe = {k: v for k, v in clean_row.items() if k != "routing_pipelines"}
-            res = supabase.table("user_settings").upsert(clean_row_safe, on_conflict="user_id").execute()
-            if res.data and len(res.data) > 0:
-                saved_row = res.data[0]
-                saved_row["routing_pipelines"] = settings_update.get("routing_pipelines") or _load_local_user_pipelines(user_id)
+            # Stepwise resilient fallback if optional newer columns are not yet migrated in Supabase
+            print(f"⚠️ Notice Supabase upsert with full schema: {col_err}. Retrying without unmigrated columns...")
+            saved_row = None
+            for omit_cols in (("bold_text",), ("routing_pipelines", "bold_text")):
+                try:
+                    clean_row_safe = {k: v for k, v in clean_row.items() if k not in omit_cols}
+                    res = supabase.table("user_settings").upsert(clean_row_safe, on_conflict="user_id").execute()
+                    if res.data and len(res.data) > 0:
+                        saved_row = res.data[0]
+                        break
+                except Exception:
+                    continue
+            if saved_row is not None:
+                if "routing_pipelines" in settings_update:
+                    saved_row["routing_pipelines"] = settings_update["routing_pipelines"]
+                elif not saved_row.get("routing_pipelines"):
+                    saved_row["routing_pipelines"] = _load_local_user_pipelines(user_id)
+                saved_row["bold_text"] = bool(existing.get("bold_text", False))
                 print(f"✅ [DB RESILIENT SAVE SUCCESS] user_settings saved for {user_id[:8]}")
                 return saved_row
 

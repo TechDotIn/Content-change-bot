@@ -493,11 +493,16 @@ export default function App() {
             enable_translation: payload.enable_translation,
             source_language: payload.source_language,
             target_language: payload.target_language,
+            bold_text: payload.bold_text,
             enabled: payload.enabled ?? true,
             updated_at: new Date().toISOString()
           };
           const cleanRow = Object.fromEntries(Object.entries(dbRow).filter(([_, v]) => v !== undefined));
-          await supabase.from("user_settings").upsert(cleanRow, { onConflict: "user_id" });
+          const { error: upsertErr } = await supabase.from("user_settings").upsert(cleanRow, { onConflict: "user_id" });
+          if (upsertErr && String(upsertErr.message || "").includes("bold_text")) {
+            const { bold_text: _omitBold, ...fallbackRow } = cleanRow;
+            await supabase.from("user_settings").upsert(fallbackRow, { onConflict: "user_id" });
+          }
         } catch (dbErr) {
           console.warn("[SETTINGS] Direct Supabase upsert notice:", dbErr);
         }

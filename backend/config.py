@@ -33,6 +33,7 @@ DEFAULT_SETTINGS = {
     "enable_translation": False,
     "target_language": "English",
     "source_language": "Auto-Detect",
+    "bold_text": False,
     "routing_pipelines": [],
     "enabled": True
 }

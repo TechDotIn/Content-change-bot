@@ -101,6 +101,7 @@ class UpdateSettingsRequest(BaseModel):
     strip_media_images: Optional[bool] = None
     keyword_filter: Optional[str] = None
     filter_mode: Optional[str] = None
+    bold_text: Optional[bool] = None
     routing_pipelines: Optional[List[Dict[str, Any]]] = None
     enabled: Optional[bool] = None
 
@@ -146,6 +147,7 @@ class TestTransformRequest(BaseModel):
     enable_translation: Optional[bool] = False
     target_language: Optional[str] = "English"
     source_language: Optional[str] = "Auto-Detect"
+    bold_text: Optional[bool] = False
 
 
 class CreateRazorpayOrderRequest(BaseModel):
@@ -766,7 +768,7 @@ async def get_channels(
         return {"success": False, "channels": [], "detail": str(e)}
 
 
-from telethon.tl.types import PeerUser, PeerChat, PeerChannel
+from telethon.tl.types import PeerUser, PeerChat, PeerChannel, MessageEntityBold
 
 RESOLVED_ENTITIES_CACHE: Dict[str, Any] = {}
 
@@ -979,12 +981,16 @@ async def get_messages(
                         except Exception:
                             pass
 
+                is_bold = any(isinstance(e, MessageEntityBold) for e in (getattr(msg, "entities", None) or []))
+
                 fetched_msgs.append({
                     "id": msg.id,
                     "chat_id": str(target_channel),
                     "chat_name": channel_title,
                     "raw_message": raw_text,
                     "transformed_message": transformed_text,
+                    "is_bold": is_bold,
+                    "bold_text": bool(active_transform_settings.get("bold_text", False)),
                     "has_media": has_media,
                     "media_type": media_type,
                     "is_reply": is_reply,
@@ -1120,6 +1126,7 @@ async def test_transform_endpoint(data: TestTransformRequest, request: Request):
                     "raw_text": data.sample_text,
                     "transformed_text": transformed,
                     "should_forward": should_forward,
+                    "bold_text": bool(settings.get("bold_text", False)),
                     "reason": "AI Translation is locked (Requires AI Translation Plan ₹1499)",
                     "plan_locked": True,
                     "required_plan": "plan_1499"
@@ -1130,6 +1137,7 @@ async def test_transform_endpoint(data: TestTransformRequest, request: Request):
         "raw_text": data.sample_text,
         "transformed_text": transformed,
         "should_forward": should_forward,
+        "bold_text": bool(settings.get("bold_text", False)),
         "reason": reason
     }
 
